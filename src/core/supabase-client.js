@@ -185,26 +185,19 @@ export function init() {
   if (_initPromise) return _initPromise;
 
   _initPromise = (async () => {
-    const saved = getSavedAuth();
-    if (saved?.token && saved?.user) {
-      const restored = pbUserToSession(saved.token, saved.user);
-      updateAuthState({ status: 'signed_in', session: restored, user: restored?.user || null });
-      emitAuthEvent('SIGNED_IN', restored);
-      // Forsiraj učitavanje workspace-a i ekrana odmah posle F5
-      setTimeout(() => {
-        getAccountBundleSingleFlight({ force: true }).catch(() => {});
-      }, 100);
-    } else {
-      updateAuthState({ status: 'signed_out', session: null, user: null });
-      emitAuthEvent('INITIAL_SESSION', null);
-    }
-
     _client = {
       auth: {
         getSession: async () => ({ data: { session: _authState.session }, error: null }),
         getUser: async () => ({ data: { user: _authState.user }, error: null }),
         onAuthStateChange: (cb) => {
           _authListeners.add(cb);
+          if (_authState.status !== 'loading') {
+            setTimeout(() => {
+              try {
+                cb(_authState.status === 'signed_in' ? 'SIGNED_IN' : 'INITIAL_SESSION', _authState.session);
+              } catch { /* ignore */ }
+            }, 0);
+          }
           return { data: { subscription: { unsubscribe: () => _authListeners.delete(cb) } } };
         },
         signInWithPassword: async ({ email, password }) => {
@@ -221,6 +214,22 @@ export function init() {
         },
       },
     };
+
+    const saved = getSavedAuth();
+    if (saved?.token && saved?.user) {
+      const restored = pbUserToSession(saved.token, saved.user);
+      updateAuthState({ status: 'signed_in', session: restored, user: restored?.user || null });
+      setTimeout(() => {
+        emitAuthEvent('SIGNED_IN', restored);
+        getAccountBundleSingleFlight({ force: true }).catch(() => {});
+      }, 0);
+    } else {
+      updateAuthState({ status: 'signed_out', session: null, user: null });
+      setTimeout(() => {
+        emitAuthEvent('INITIAL_SESSION', null);
+      }, 0);
+    }
+
     return _client;
   })();
 
@@ -253,6 +262,13 @@ export async function validateSessionRevocation() {
 export function onAuthStateChange(handler) {
   const cb = typeof handler === 'function' ? handler : () => {};
   _authListeners.add(cb);
+  if (_authState.status !== 'loading') {
+    setTimeout(() => {
+      try {
+        cb(_authState.status === 'signed_in' ? 'SIGNED_IN' : 'INITIAL_SESSION', _authState.session);
+      } catch { /* ignore */ }
+    }, 0);
+  }
   return () => _authListeners.delete(cb);
 }
 
