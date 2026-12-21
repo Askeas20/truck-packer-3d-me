@@ -2426,6 +2426,9 @@ const _pbIdByPackId = new Map();
 function syncPackToPocketBase(pack, action = 'upsert') {
   try {
     if (!pack || !pack.id) return;
+    // Ne šalji automatski kreiran Demo Load Plan u PocketBase
+    const title = String(pack.title || '').toLowerCase();
+    if (action !== 'delete' && title.includes('demo load plan')) return;
     if (action === 'delete') {
       const pbId = _pbIdByPackId.get(pack.id);
       if (pbId) pbPacks.remove(pbId).catch(err => console.warn('[PB] delete failed', err));
