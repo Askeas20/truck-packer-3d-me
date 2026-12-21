@@ -34,6 +34,10 @@ export function getCaseHandlingSummary(caseData = {}) {
 
   if (c.isPallet === true) out.push('Pallet base');
 
+  if (c.floorOnly === true) out.push('Floor only');
+
+  if (c.stackSameOnly === true) out.push('Stack same only');
+
   const palletWarn = Number(c.maxPalletWeight) || 0;
   if (c.isPallet === true && palletWarn > 0) {
     out.push(`Max load warning: ${palletWarn.toLocaleString('en-US')} lb`);
