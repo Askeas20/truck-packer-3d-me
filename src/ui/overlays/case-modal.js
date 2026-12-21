@@ -182,6 +182,8 @@ export function openCaseModal({
         category: 'default',
         dimensions: { length: 48, width: 24, height: 24 },
         weight: null,
+        floorOnly: false,
+        stackSameOnly: false,
         notes: '',
         color: CategoryService.meta('default').color,
         createdAt: now,
@@ -261,17 +263,8 @@ export function openCaseModal({
 
   // Compact "+ New" trigger: keeps the default Category row to a single line
   // (swatch + select + trigger) instead of always showing the creator fields.
-  // It only ever opens the creator (never closes it) and is hidden while the
-  // creator is expanded, so its "Add new category" accessible name is never
-  // misleading — Cancel is the one explicit close/discard path (Copilot
-  // finding on PR #58: a dual-purpose toggle made the label inaccurate).
   const newCatToggle = doc.createElement('button');
   newCatToggle.type = 'button';
-  // tp3d-cases-new-category-trigger exists only so [hidden] can be forced past
-  // .btn's own `display: inline-flex` (same author-vs-UA-stylesheet
-  // specificity issue already fixed for .tp3d-cases-new-category-row below —
-  // scoped here rather than on .btn globally to avoid touching every button
-  // in the app).
   newCatToggle.className = 'btn btn-sm btn-primary tp3d-cases-new-category-trigger';
   newCatToggle.innerHTML = '<i class="fa-solid fa-plus"></i> New';
   newCatToggle.setAttribute('aria-label', 'Add new category');
@@ -329,10 +322,6 @@ export function openCaseModal({
     newCatColorSwatch.style.background = newCatColor.value;
   };
 
-  // Shared collapse used by Cancel and a successful Add — the only difference
-  // between callers is where focus lands. + New is the only way in; Cancel is
-  // the only way out, so neither control's accessible name/intent ever drifts
-  // from what it currently does.
   /** @param {HTMLElement} [focusEl] */
   const collapseNewCategoryCreator = (focusEl = newCatToggle) => {
     catCreateRow.hidden = true;
@@ -357,8 +346,6 @@ export function openCaseModal({
     }
     const duplicate = findDuplicateCategory(nextName);
     if (duplicate) {
-      // Left open: this is an unresolved input to correct, not a completed
-      // action, so the draft (and any name edit in progress) stays visible.
       UIComponents.showToast(`Category "${duplicate.name}" already exists. Select it from the list.`, 'warning');
       catSelect.value = duplicate.key;
       updateSwatch();
@@ -389,7 +376,6 @@ export function openCaseModal({
     : String(initial.weight ?? '');
 
   // ── Handling Rules (collapsed) ──────────────────────────────────────────
-  // Only rules the active AutoPack solver honors exactly (Cargo-Rule V1).
   const handling = doc.createElement('details');
   handling.className = 'field tp3d-grid-span-full tp3d-cases-handling';
   const handlingSummary = doc.createElement('summary');
@@ -410,6 +396,22 @@ export function openCaseModal({
     'Nothing may be stacked directly on this item.');
   const noTop = noTopRow.input;
 
+  const floorOnlyRow = createCheckRow(
+    doc,
+    'Floor only (must sit on truck floor)',
+    initial.floorOnly === true,
+    'This case may only be placed directly on the truck floor, never on top of another item.'
+  );
+  const floorOnly = floorOnlyRow.input;
+
+  const stackSameOnlyRow = createCheckRow(
+    doc,
+    'Stack same type only',
+    initial.stackSameOnly === true,
+    'This case may only be stacked on top of the exact same case type.'
+  );
+  const stackSameOnly = stackSameOnlyRow.input;
+
   const fMaxStack = createField(doc, 'Max items directly on top (0 = no limit)', 'number', '', false);
   fMaxStack.input.min = '0';
   fMaxStack.input.step = '1';
@@ -429,14 +431,12 @@ export function openCaseModal({
   palletWarnHelp.textContent = 'Warns if stacked weight exceeds this. It does not block AutoPack.';
   fPalletWarn.wrap.appendChild(palletWarnHelp);
 
-  // Note shown when no-top-load disables the stack cap: the saved value is kept.
   const maxStackNote = doc.createElement('div');
   maxStackNote.className = 'tp3d-cases-handling-help';
   maxStackNote.textContent =
     'Disabled while “Do not place cargo on top” is on. The saved value is kept and applies again when that option is off.';
   fMaxStack.wrap.appendChild(maxStackNote);
 
-  // Note shown when a pallet also forbids top load: explain the resulting behavior.
   const palletNoTopNote = doc.createElement('div');
   palletNoTopNote.className = 'tp3d-cases-handling-help';
   palletNoTopNote.textContent =
@@ -454,16 +454,12 @@ export function openCaseModal({
     ['1', 'High'],
   ], String(Number(initial.loadPriority) > 0 ? 1 : Number(initial.loadPriority) < 0 ? -1 : 0), 'Nudges the order among similar items. Fit and hard rules still win.');
 
-  // Dependencies
   const applyNoTopDep = () => {
     fMaxStack.input.disabled = noTop.checked;
     maxStackNote.style.display = noTop.checked ? '' : 'none';
-    // Pallet + no-top-load is allowed but means AutoPack will not load the pallet.
     palletNoTopNote.style.display = noTop.checked && pallet.checked ? '' : 'none';
   };
   const applyPalletDep = () => {
-    // Keep the warning value as DORMANT when not a pallet: hide the field but never
-    // clear the saved value, so toggling Pallet off and on does not destroy input.
     fPalletWarn.wrap.style.display = pallet.checked ? '' : 'none';
     palletNoTopNote.style.display = noTop.checked && pallet.checked ? '' : 'none';
   };
@@ -474,6 +470,8 @@ export function openCaseModal({
 
   handling.appendChild(orient.wrap);
   handling.appendChild(noTopRow.row);
+  handling.appendChild(floorOnlyRow.row);
+  handling.appendChild(stackSameOnlyRow.row);
   handling.appendChild(fMaxStack.wrap);
   handling.appendChild(palletRow.row);
   handling.appendChild(fPalletWarn.wrap);
@@ -496,8 +494,6 @@ export function openCaseModal({
   notesWrap.appendChild(notesLabel);
   notesWrap.appendChild(notes);
 
-  // Grouped layout, identical for New and Edit: Identity, Category, Dimensions &
-  // Weight, Handling Rules (its own collapsible summary is the caption), Instructions.
   content.appendChild(createSectionCaption(doc, 'Identity'));
   content.appendChild(fName.wrap);
   content.appendChild(fItemCode.wrap);
@@ -569,14 +565,9 @@ export function openCaseModal({
             weight: mass.value,
             orientationLock,
             noStackOnTop: noTopChecked,
-            // Legacy stackable:false is a synonym of no-top-load. Keep it when the
-            // box stays checked, but clear it when unchecked so the effective rule
-            // is truly removed (it cannot otherwise be cleared from the modal).
             stackable: noTopChecked ? initial.stackable !== false : true,
-            // Preserve the saved stack cap even while "no top load" is active: the
-            // field is disabled (not cleared) and the solver already ignores the cap
-            // because noStackOnTop blocks all children. The count returns intact when
-            // no-top-load is turned off, so the user's input is never silently erased.
+            floorOnly: Boolean(floorOnly.checked),
+            stackSameOnly: Boolean(stackSameOnly.checked),
             maxStackCount: Math.max(0, parseInt(fMaxStack.input.value, 10) || 0),
             isPallet: Boolean(pallet.checked),
             maxPalletWeight: pallet.checked ? Math.max(0, Number(fPalletWarn.input.value) || 0) : (Math.max(0, Number(initial.maxPalletWeight) || 0)),
@@ -587,8 +578,6 @@ export function openCaseModal({
           };
           delete caseData.canFlip;
           if (typeof beforeMutate === 'function' && beforeMutate() === false) return false;
-          // Save shared Case source in one history step. Referenced Pack poses
-          // stay untouched; status derives from the new definition on render.
           PackLibrary.commitCaseHandlingRuleChange(
             caseData,
             { key: categoryKey, name: catMeta.name, color: categoryColor },
