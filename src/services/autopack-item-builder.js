@@ -6,6 +6,8 @@ const CARGO_RULE_FIELDS = [
   'isPallet',
   'stackable',
   'maxStackCount',
+  'floorOnly',
+  'stackSameOnly',
   'maxPalletWeight',
   'laneItem',
   'loadPriority',
