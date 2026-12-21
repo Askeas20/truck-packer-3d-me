@@ -258,3 +258,105 @@ export function createAppShell({
 
   return AppShell;
 }
+// ============================================================================
+// Automatski prevodilac celog UI-ja (SR / EN)
+// ============================================================================
+const TP3D_DICT = {
+  // Levi meni
+  'Load Plans': 'Planovi utovara',
+  'Cases': 'Kutije / Oprema',
+  'Editor': 'Editor',
+  'Import / Export': 'Uvoz / Izvoz',
+  'Release Notes': 'Novosti',
+  'Roadmap': 'Plan razvoja',
+  // Load Plans ekran
+  'Create load plans, duplicate, export, and open in the editor.':
+    'Kreirajte planove utovara, duplirajte, izvezite i otvorite u editoru.',
+  'Search load plans...': 'Pretraži planove utovara...',
+  'Folders': 'Folderi',
+  'New Load Plan': 'Novi plan utovara',
+  'No load plans yet': 'Još nema planova utovara',
+  'Create your first load plan to start planning.':
+    'Kreirajte prvi plan utovara da biste započeli planiranje.',
+  'Duplicate': 'Dupliraj',
+  'Delete': 'Obriši',
+  'Open': 'Otvori',
+  'Rename': 'Preimenuj',
+  'Export': 'Izvezi',
+  'Import': 'Uvezi',
+  'Save': 'Sačuvaj',
+  'Cancel': 'Otkaži',
+  'Close': 'Zatvori',
+  'Edit': 'Izmeni',
+  // Cases ekran
+  'New Case': 'Nova kutija',
+  'Search cases...': 'Pretraži kutije...',
+  'Dimensions': 'Dimenzije',
+  'Weight': 'Težina',
+  'Length': 'Dužina',
+  'Width': 'Širina',
+  'Height': 'Visina',
+  'Category': 'Kategorija',
+  'Notes': 'Napomene',
+  'Stackable': 'Može se slagati',
+  'Floor Only': 'Samo na pod',
+  'Stack Same Only': 'Samo na iste kutije',
+  // Editor / general
+  'AutoPack': 'Auto-pakovanje',
+  'Unpack All': 'Raspakuj sve',
+  'Settings': 'Podešavanja',
+  'Preferences': 'Podešavanja',
+  'Sign out': 'Odjavi se',
+};
+
+const TP3D_REVERSE = Object.fromEntries(
+  Object.entries(TP3D_DICT).map(([en, sr]) => [sr, en])
+);
+
+function translateNode(root, lang) {
+  if (!root) return;
+  const dict = lang === 'sr' ? TP3D_DICT : TP3D_REVERSE;
+
+  // 1. Tekstualni čvorovi
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    const trimmed = node.nodeValue.trim();
+    if (!trimmed) continue;
+    if (dict[trimmed]) {
+      node.nodeValue = node.nodeValue.replace(trimmed, dict[trimmed]);
+    }
+  }
+
+  // 2. Placeholder-i na input poljima
+  root.querySelectorAll('input[placeholder], textarea[placeholder]').forEach(el => {
+    const ph = el.getAttribute('placeholder')?.trim();
+    if (ph && dict[ph]) el.setAttribute('placeholder', dict[ph]);
+  });
+}
+
+function getLangSafe() {
+  try {
+    return localStorage.getItem('tp3d_lang') === 'en' ? 'en' : 'sr';
+  } catch {
+    return 'sr';
+  }
+}
+
+if (typeof window !== 'undefined') {
+  const run = () => translateNode(document.body, getLangSafe());
+
+  // Prevedi pri svakom startu i promeni jezika
+  window.addEventListener('DOMContentLoaded', run);
+  window.addEventListener('tp3d:lang-change', run);
+
+  // Automatski prevedi i kad se promene ekrani ili otvore modali
+  const observer = new MutationObserver(() => {
+    clearTimeout(window.__tp3dI18nTimer);
+    window.__tp3dI18nTimer = setTimeout(run, 80);
+  });
+  window.addEventListener('DOMContentLoaded', () => {
+    observer.observe(document.body, { childList: true, subtree: true });
+    setTimeout(run, 400);
+  });
+}
