@@ -1,0 +1,52 @@
+[
+  {
+    "name": "workspaces",
+    "type": "base",
+    "schema": [
+      { "name": "name", "type": "text", "required": true },
+      { "name": "slug", "type": "text", "required": false },
+      { "name": "settings", "type": "json", "required": false }
+    ],
+    "listRule": "",
+    "viewRule": "",
+    "createRule": "",
+    "updateRule": "",
+    "deleteRule": ""
+  },
+  {
+    "name": "cases",
+    "type": "base",
+    "schema": [
+      { "name": "name", "type": "text", "required": true },
+      { "name": "length", "type": "number", "required": true },
+      { "name": "width", "type": "number", "required": true },
+      { "name": "height", "type": "number", "required": true },
+      { "name": "weight", "type": "number", "required": false },
+      { "name": "color", "type": "text", "required": false },
+      { "name": "floorOnly", "type": "bool", "required": false },
+      { "name": "stackSameOnly", "type": "bool", "required": false },
+      { "name": "meta", "type": "json", "required": false }
+    ],
+    "listRule": "",
+    "viewRule": "",
+    "createRule": "",
+    "updateRule": "",
+    "deleteRule": ""
+  },
+  {
+    "name": "packs",
+    "type": "base",
+    "schema": [
+      { "name": "name", "type": "text", "required": true },
+      { "name": "workspace", "type": "text", "required": false },
+      { "name": "truck", "type": "json", "required": false },
+      { "name": "items", "type": "json", "required": false },
+      { "name": "placements", "type": "json", "required": false }
+    ],
+    "listRule": "",
+    "viewRule": "",
+    "createRule": "",
+    "updateRule": "",
+    "deleteRule": ""
+  }
+]
