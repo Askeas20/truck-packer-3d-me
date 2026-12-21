@@ -159,7 +159,10 @@ export function createAppShell({
 
       mountLangToggle();
       syncSidebarState();
-      PackLibrary.loadPacksFromPocketBase?.();
+      PackLibrary.loadPacksFromPocketBase?.().then(() => {
+        renderShell();
+        if (typeof StateStore?.notify === 'function') StateStore.notify();
+      });
     }
 
     function navigate(screenKey, { fromRoute = false } = {}) {
