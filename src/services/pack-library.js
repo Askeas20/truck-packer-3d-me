@@ -70,6 +70,7 @@ import { computeSpaceUtilization } from '../packing-core/space-utilization-engin
 import { repairDependentPlacements } from '../packing-core/repair.js';
 import { computeCoG } from './cog-service.js';
 import { computePalletWarnings } from './oog-service.js';
+import { pbPacks } from '../../pocketbase/pocketbase-catalog.js';
 
 // Re-export the shared tolerances so existing consumers importing them from
 // pack-library keep working while the single source lives in packing-core.
@@ -2420,6 +2421,69 @@ export function getPacks() {
   return StateStore.get('packLibrary') || [];
 }
 
+const _pbIdByPackId = new Map();
+
+function syncPackToPocketBase(pack, action = 'upsert') {
+  try {
+    if (!pack || !pack.id) return;
+    if (action === 'delete') {
+      const pbId = _pbIdByPackId.get(pack.id);
+      if (pbId) pbPacks.remove(pbId).catch(err => console.warn('[PB] delete failed', err));
+      _pbIdByPackId.delete(pack.id);
+      return;
+    }
+    const payload = {
+      name: pack.title || 'Untitled Pack',
+      workspace: pack.id,
+      truck: pack.truck || {},
+      items: pack.cases || [],
+      placements: { groups: pack.groups || [], stats: pack.stats || {} },
+    };
+    const existingPbId = _pbIdByPackId.get(pack.id);
+    if (existingPbId) {
+      pbPacks.update(existingPbId, payload).catch(err => console.warn('[PB] update failed', err));
+    } else {
+      pbPacks.create(payload)
+        .then(res => { if (res && res.id) _pbIdByPackId.set(pack.id, res.id); })
+        .catch(err => console.warn('[PB] create failed', err));
+    }
+  } catch (err) {
+    console.warn('[PB] sync error', err);
+  }
+}
+
+export async function loadPacksFromPocketBase() {
+  try {
+    const res = await pbPacks.list();
+    const items = (res && Array.isArray(res.items)) ? res.items : [];
+    if (!items.length) return [];
+    const current = getPacks();
+    const byId = new Map(current.map(p => [p.id, p]));
+    items.forEach(rec => {
+      const localId = rec.workspace || rec.id;
+      _pbIdByPackId.set(localId, rec.id);
+      if (!byId.has(localId)) {
+        byId.set(localId, {
+          id: localId,
+          title: rec.name || 'Load Plan',
+          truck: rec.truck || { length: 636, width: 102, height: 98, shapeMode: 'rect', shapeConfig: {} },
+          cases: Array.isArray(rec.items) ? rec.items : [],
+          groups: rec.placements?.groups || [],
+          stats: rec.placements?.stats || {},
+          createdAt: Date.parse(rec.created) || Date.now(),
+          lastEdited: Date.parse(rec.updated) || Date.now(),
+        });
+      }
+    });
+    const merged = Array.from(byId.values());
+    StateStore.set({ packLibrary: merged }, { skipHistory: true });
+    return merged;
+  } catch (err) {
+    console.warn('[PB] load failed', err);
+    return [];
+  }
+}
+
 export function getById(packId) {
   return getPacks().find(p => p.id === packId) || null;
 }
@@ -2491,6 +2555,7 @@ export function create(packData) {
     editorView: null,
   };
   StateStore.set({ packLibrary: [...getPacks(), pack] });
+  syncPackToPocketBase(pack, 'upsert');
   return pack;
 }
 
@@ -2571,6 +2636,7 @@ export function updatePreview(packId, patch, { skipHistory = true } = {}) {
     skipHistory,
     notification: { type: 'pack-preview', previousPack, pack: next },
   });
+  syncPackToPocketBase(next, 'upsert');
   return next;
 }
 
@@ -3037,6 +3103,7 @@ export function restoreAnnotation(packId, record, index) {
 }
 
 export function remove(packId) {
+	syncPackToPocketBase({ id: packId }, 'delete');
   const packs = getPacks().filter(p => p.id !== packId);
   const current = StateStore.get('currentPackId');
   StateStore.set(
@@ -3103,6 +3170,7 @@ export function duplicate(packId) {
     copy.annotations = CoreAnnotations.remapAnnotationInstanceIds(copy.annotations, instanceIdMap);
   }
   StateStore.set({ packLibrary: [...getPacks(), copy] });
+  syncPackToPocketBase(copy, 'upsert');
   return copy;
 }
 
