@@ -4170,3 +4170,17 @@ if (typeof window !== 'undefined') {
     loadPacksFromPocketBase();
   }, 500);
 }
+if (typeof window !== 'undefined') {
+  const triggerPbLoad = () => {
+    loadPacksFromPocketBase().then(merged => {
+      if (!merged || !merged.length) return;
+      // Forsira osvežavanje Load Plans ekrana bez ručnog F5
+      const screen = StateStore.get('currentScreen');
+      StateStore.set({ packLibrary: [...merged], currentScreen: screen });
+      window.dispatchEvent(new CustomEvent('tp3d:packs-loaded', { detail: { packs: merged } }));
+      if (typeof StateStore?.notify === 'function') StateStore.notify();
+    });
+  };
+  setTimeout(triggerPbLoad, 1500);
+  setTimeout(triggerPbLoad, 4000);
+}
