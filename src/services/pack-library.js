@@ -4165,3 +4165,8 @@ export function importPackPayload(payload) {
 
   return plan.pack;
 }
+if (typeof window !== 'undefined') {
+  setTimeout(() => {
+    loadPacksFromPocketBase();
+  }, 500);
+}
