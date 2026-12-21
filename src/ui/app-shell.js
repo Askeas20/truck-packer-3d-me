@@ -118,7 +118,7 @@ export function createAppShell({
       }
     }
 
-    function initShell() {
+function initShell() {
       btnSidebar.addEventListener('click', toggleSidebar);
       window.addEventListener('keydown', event => {
         if (event.key !== 'Escape' || event.defaultPrevented || !sidebar.classList.contains('open') ||
@@ -138,6 +138,29 @@ export function createAppShell({
           syncSidebarState();
         });
       });
+
+      window.addEventListener('resize', () => {
+        if (!window.matchMedia('(max-width: 899px)').matches) {
+          sidebar.classList.remove('open');
+        }
+        syncSidebarState();
+        placeToastContainer(StateStore.get('currentScreen'));
+      });
+      window.addEventListener('tp3d-modal-ownership-change', () =>
+        placeToastContainer(StateStore.get('currentScreen')));
+      window.addEventListener('tp3d:lang-change', event => {
+        const next = event?.detail?.lang;
+        if (next === 'sr' || next === 'en') {
+          lang = next;
+          updateLangBtnLabel();
+          renderShell();
+        }
+      });
+
+      mountLangToggle();
+      syncSidebarState();
+      PackLibrary.loadPacksFromPocketBase?.();
+    }
 
       window.addEventListener('resize', () => {
         if (!window.matchMedia('(max-width: 899px)').matches) {
