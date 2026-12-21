@@ -378,3 +378,39 @@ export function solveContactReactions(force, resultant, contacts) {
   return { outcome: 'PASS', determined: reactions.every(r => r.determined), reactions,
     vertices, conservation: 'force-and-moments', units: { force: 'lb', moment: 'lb-in' } };
 }
+
+
+/** Whether a case/placement must rest directly on the trailer floor. */
+export function isFloorOnly(item = {}) {
+  const rules = item && typeof item.rules === 'object' ? item.rules : item;
+  return rules?.floorOnly === true || item?.floorOnly === true;
+}
+
+/** Whether a case/placement may only be stacked on top of the exact same case type. */
+export function isStackSameOnly(item = {}) {
+  const rules = item && typeof item.rules === 'object' ? item.rules : item;
+  return rules?.stackSameOnly === true || item?.stackSameOnly === true;
+}
+
+/**
+ * Validate custom Truck Packer 3D rules (floorOnly & stackSameOnly) when placing
+ * `candidate` on top of `support`.
+ * Returns { allowed: boolean, reason?: string }.
+ */
+export function checkCustomStackingRules(candidate = {}, support = null) {
+  if (support === null || support === undefined) {
+    return { allowed: true };
+  }
+  if (isFloorOnly(candidate)) {
+    return { allowed: false, reason: 'floorOnly' };
+  }
+  const candKey = candidate.caseId ?? candidate.case_id ?? candidate.name;
+  const suppKey = support.caseId ?? support.case_id ?? support.name;
+  if (isStackSameOnly(candidate) && candKey !== suppKey) {
+    return { allowed: false, reason: 'stackSameOnly:candidate' };
+  }
+  if (isStackSameOnly(support) && candKey !== suppKey) {
+    return { allowed: false, reason: 'stackSameOnly:support' };
+  }
+  return { allowed: true };
+}
