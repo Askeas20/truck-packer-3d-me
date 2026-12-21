@@ -1,9 +1,9 @@
 /**
  * @file case-library.js
- * @description UI-free service module for case library operations and state updates.
+ * @description UI-free service module for case library operations and state updates (with PocketBase sync).
  * @module services/case-library
  * @created Unknown
- * @updated 01/22/2026
+ * @updated 12/21/2026
  * @author Truck Packer 3D Team
  */
 
@@ -15,6 +15,7 @@ import * as StateStore from '../core/state-store.js';
 import * as Utils from '../core/utils/index.js';
 import * as CoreDefaults from '../core/defaults.js';
 import * as CategoryService from './category-service.js';
+import { pbCases } from '../../pocketbase/pocketbase-catalog.js';
 import {
   applyCanonicalCargoFields,
   pickSafeExtensions,
@@ -28,12 +29,93 @@ import {
   normalizeBusinessIdentityComparison,
 } from '../core/business-identity.js';
 
-// Canonicalize the known cargo-rule fields in place before storage, leaving any
-// other (including unknown extension) fields untouched. Routes through the single
-// typed canonical representation so storage matches comparison/import exactly
-// ("false" never becomes true, malformed numbers never become a silent 0, decimal
-// stack counts are floored consistently), without applying a fixed-object
-// normalizer that would drop unknown fields.
+// ============================================================================
+// SECTION: POCKETBASE SYNC HELPERS
+// ============================================================================
+
+const _pbIdByCaseId = new Map();
+
+function syncCaseToPocketBase(caseObj, action = 'upsert') {
+  try {
+    if (!caseObj || !caseObj.id) return;
+    if (action === 'delete') {
+      const pbId = _pbIdByCaseId.get(caseObj.id);
+      if (pbId) {
+        pbCases.remove(pbId).catch(err => console.warn('[PB Cases] delete failed', err));
+        _pbIdByCaseId.delete(caseObj.id);
+      }
+      return;
+    }
+
+    const payload = {
+      workspace: caseObj.id,
+      name: caseObj.name || 'Case',
+      category: caseObj.category || 'default',
+      color: caseObj.color || '#9ca3af',
+      dimensions: caseObj.dimensions || {},
+      weight: Number(caseObj.weight) || 0,
+      data: caseObj,
+    };
+
+    const existingPbId = _pbIdByCaseId.get(caseObj.id);
+    if (existingPbId) {
+      pbCases
+        .update(existingPbId, payload)
+        .catch(err => console.warn('[PB Cases] update failed', err));
+    } else {
+      pbCases
+        .create(payload)
+        .then(rec => {
+          if (rec && rec.id) _pbIdByCaseId.set(caseObj.id, rec.id);
+        })
+        .catch(err => console.warn('[PB Cases] create failed', err));
+    }
+  } catch (err) {
+    console.warn('[PB Cases] sync error', err);
+  }
+}
+
+export async function loadCasesFromPocketBase() {
+  try {
+    const res = await pbCases.list();
+    const items = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+    console.log('[PB Cases] loaded items:', items.length);
+    if (!items.length) return [];
+
+    const current = getCases();
+    const byId = new Map(current.map(c => [c.id, c]));
+
+    items.forEach(rec => {
+      const raw = rec.data && typeof rec.data === 'object' ? rec.data : {};
+      const localId = raw.id || rec.workspace || rec.id;
+      _pbIdByCaseId.set(localId, rec.id);
+      if (!byId.has(localId)) {
+        const mergedCase = {
+          ...raw,
+          id: localId,
+          name: raw.name || rec.name || 'Case',
+          category: raw.category || rec.category || 'default',
+          color: raw.color || rec.color || '#9ca3af',
+          dimensions: raw.dimensions || rec.dimensions || { length: 0, width: 0, height: 0 },
+          weight: raw.weight ?? rec.weight ?? 0,
+        };
+        byId.set(localId, mergedCase);
+      }
+    });
+
+    const merged = Array.from(byId.values());
+    StateStore.set({ caseLibrary: merged }, { skipHistory: true });
+    return merged;
+  } catch (err) {
+    console.warn('[PB Cases] load failed', err);
+    return [];
+  }
+}
+
+// ============================================================================
+// SECTION: CORE CASE LIBRARY LOGIC
+// ============================================================================
+
 function canonicalizeCaseCargoFields(c) {
   return applyCanonicalCargoFields(c);
 }
@@ -66,10 +148,6 @@ export function getById(caseId) {
   return getCases().find(c => c.id === caseId) || null;
 }
 
-// Pure: produce the canonical, storage-ready case object WITHOUT touching state.
-// Used by upsert and by atomic import preflight so a case can be fully prepared
-// (and validated) before any commit. Guards a missing dimensions object so a
-// malformed case never throws mid-loop and leaves a partial mutation behind.
 export function buildStorableCase(caseData) {
   const now = Date.now();
   const next = canonicalizeCaseCargoFields(applyCaseDefaultColor({ ...caseData }));
@@ -79,12 +157,6 @@ export function buildStorableCase(caseData) {
   });
   next.updatedAt = now;
   if (!next.createdAt) next.createdAt = now;
-  // Route dimensions through the same typed canonical parsers used for
-  // every other cargo field (cargo-canonical.js) rather than a bare Number()
-  // coercion: negative/non-finite input becomes a safe 0 instead of silently
-  // storing a negative dimension, and absurd input is clamped to the same
-  // data-sanity limit used everywhere else (single source of truth for what
-  // "storable" means, so a spreadsheet/JSON import can never bypass it).
   const dims = next.dimensions && typeof next.dimensions === 'object' ? next.dimensions : {};
   next.dimensions = {
     length: parseCargoDimension(dims.length).value,
@@ -92,10 +164,6 @@ export function buildStorableCase(caseData) {
     height: parseCargoDimension(dims.height).value,
   };
   next.volume = Utils.volumeInCubicInches(next.dimensions);
-  // Sanitize unknown extension fields at the storage boundary: keep approved safe
-  // metadata, but drop functions, prototype keys, symbols and non-finite values so
-  // stored cases stay JSON/structuredClone-safe (autosave) and never carry
-  // executable values. Done in place so known canonical fields keep their types.
   const safeExtensions = pickSafeExtensions(next, CANONICAL_CASE_KEYS);
   const rec = /** @type {Record<string, unknown>} */ (next);
   for (const k of Object.keys(rec)) {
@@ -105,10 +173,6 @@ export function buildStorableCase(caseData) {
   return next;
 }
 
-// Pure: canonicalize + identity-validate one Case (insert or update) against a
-// given cases array, without touching state. Shared by upsert() and by the
-// atomic Case/category commit paths below so every write path enforces the
-// same canonical storage and itemCode-uniqueness rules.
 function prepareCaseUpsert(caseData, cases) {
   const idx = cases.findIndex(c => c.id === caseData.id);
   const next = buildStorableCase(caseData);
@@ -118,23 +182,15 @@ function prepareCaseUpsert(caseData, cases) {
 }
 
 export function upsert(caseData) {
-  const { cases: nextCases } = prepareCaseUpsert(caseData, getCases());
+  const { case: next, cases: nextCases } = prepareCaseUpsert(caseData, getCases());
   StateStore.set({ caseLibrary: nextCases });
+  syncCaseToPocketBase(next, 'upsert');
 }
 
-// Pure: identical to the private prepareCaseUpsert(), exposed for orchestration
-// callers (PackLibrary.commitCaseHandlingRuleChange) that must prepare the full
-// Case-side patch before their own single StateStore write — never publishes
-// state itself. Existing callers of prepareCaseUpsert/upsert/commitCaseWithCategory
-// are unaffected.
 export function prepareCaseSave(caseData, cases = getCases()) {
   return prepareCaseUpsert(caseData, cases);
 }
 
-// Atomically commit one Case (insert or update, through the same canonical
-// build/identity checks as upsert()) together with an optional category
-// change, as a single significant StateStore write — one history entry, one
-// Undo/Redo step for the whole logical Save.
 export function commitCaseWithCategory(caseData, categoryUpdate) {
   const { case: next, cases: nextCases } = prepareCaseUpsert(caseData, getCases());
   const setPatch = { caseLibrary: nextCases };
@@ -145,15 +201,10 @@ export function commitCaseWithCategory(caseData, categoryUpdate) {
     if (calculated.preferences) setPatch.preferences = calculated.preferences;
   }
   StateStore.set(setPatch);
+  syncCaseToPocketBase(next, 'upsert');
   return { case: next, category };
 }
 
-// Atomically commit a batch of EXISTING Case template patches (matched by id;
-// a patch whose id has no existing match is skipped, mirroring the existing
-// per-case "case not found" skip) together with an optional category change,
-// as a single significant StateStore write — used by Editor Set Category so
-// every affected Case template and the category commit as one logical
-// mutation with one Undo/Redo step, never a partially-reverted selection.
 export function commitCasesWithCategory(casePatches, categoryUpdate) {
   const patches = Array.isArray(casePatches) ? casePatches : [];
   let cases = getCases();
@@ -175,12 +226,15 @@ export function commitCasesWithCategory(casePatches, categoryUpdate) {
   }
   if (updated.length) setPatch.caseLibrary = cases;
   if (Object.keys(setPatch).length) StateStore.set(setPatch);
+  updated.forEach(c => syncCaseToPocketBase(c, 'upsert'));
   return { cases: updated, category };
 }
 
 export function remove(caseId) {
+  const existing = getById(caseId);
   const cases = getCases().filter(c => c.id !== caseId);
   StateStore.set({ caseLibrary: cases });
+  if (existing) syncCaseToPocketBase(existing, 'delete');
 }
 
 export function duplicate(caseId) {
@@ -229,11 +283,6 @@ export function countsByCategory() {
 // SECTION: CASE CATALOG IMPORT (Milestone C — portable Case Catalog exchange)
 // ============================================================================
 
-// An incoming case definition is only considered for import when it has a
-// non-blank id and finite positive dimensions. Unlike the manual-entry
-// case-modal path (which invents a plausible default box for a blank form),
-// an imported record with missing/invalid geometry must never be silently
-// given fabricated dimensions — it is rejected as its own record instead.
 function hasValidCaseGeometry(c) {
   if (!c || typeof c !== 'object') return false;
   const d = c.dimensions;
@@ -242,9 +291,6 @@ function hasValidCaseGeometry(c) {
   return ok(d.length) && ok(d.width) && ok(d.height);
 }
 
-// Mirrors planPackImport's accepted category policy: only explicitly stored
-// destination customizations count as local ownership; missing keys may be
-// added, while same-key name/color differences are disclosed and kept local.
 function planPortableCategoryImport(incomingCategories) {
   const rawPreferences = StateStore.get('preferences') || {};
   const localCategories = new Map(
@@ -280,27 +326,6 @@ function planPortableCategoryImport(incomingCategories) {
   return { categoriesToAdd, categoryConflicts };
 }
 
-/**
- * PURE preflight: plan a Case Catalog import against the current Case Library
- * without mutating state. Cases are independent records — unlike a Load Plan
- * import there is no single-transaction atomicity requirement, so each
- * incoming case is evaluated on its own: an unresolvable conflict rejects
- * only that record while every other record still imports (matches
- * business-identity-contract-v1.md §8 rules 9/11 — unaffected records
- * continue within the same import).
- *
- * Reuse/conflict semantics mirror planPackImport's bundled-case handling
- * (pack-library.js) so the two import paths never silently diverge: same id
- * with safe-reuse-equal cargo -> reuse; same name (different id) with
- * safe-reuse-equal cargo -> reuse; otherwise a brand-new case is created, or
- * — on an id/name collision with materially different cargo — a renamed copy
- * is created and reported as a conflict. A local Case is never silently
- * overwritten, and Item Code uniqueness is enforced exactly like any other
- * case creation (see core/business-identity.js); a case whose Item Code
- * cannot be safely resolved is rejected rather than silently renumbered.
- * @param {Record<string, any>[]} incomingCases
- * @param {{ key?: string, name?: string|null, color?: string|null }[]} [incomingCategories]
- */
 export function planCaseCatalogImport(incomingCases, incomingCategories = []) {
   const list = Array.isArray(incomingCases) ? incomingCases : [];
   const currentCases = getCases();
@@ -390,14 +415,11 @@ export function planCaseCatalogImport(incomingCases, incomingCategories = []) {
   };
 }
 
-/** Commit an already-previewed Case Catalog plan without recomputing Case decisions. */
 export function commitCaseCatalogImportPlan(plan) {
   if (plan.newCases.length) {
     StateStore.set({ caseLibrary: plan.finalCases });
+    plan.newCases.forEach(c => syncCaseToPocketBase(c, 'upsert'));
   }
-  // Additive-only metadata merge. CategoryService preserves every unrelated
-  // preference field. Re-check the current preferences at commit time so a
-  // same-workspace customization made after preview is never overwritten.
   const categoryPlan = planPortableCategoryImport(plan.incomingCategories);
   plan.categoriesToAdd = categoryPlan.categoriesToAdd;
   plan.categoryConflicts = categoryPlan.categoryConflicts;
@@ -405,7 +427,24 @@ export function commitCaseCatalogImportPlan(plan) {
   return plan;
 }
 
-/** Plan + commit a Case Catalog import using the same category policy as Load Plans. */
 export function importCaseCatalogPayload(incomingCases, incomingCategories = []) {
   return commitCaseCatalogImportPlan(planCaseCatalogImport(incomingCases, incomingCategories));
+}
+
+// ============================================================================
+// SECTION: AUTO-LOAD CASES FROM POCKETBASE
+// ============================================================================
+
+if (typeof window !== 'undefined') {
+  const triggerCasesLoad = () => {
+    loadCasesFromPocketBase().then(merged => {
+      if (!merged || !merged.length) return;
+      const screen = StateStore.get('currentScreen');
+      StateStore.set({ caseLibrary: [...merged], currentScreen: screen });
+      window.dispatchEvent(new CustomEvent('tp3d:cases-loaded', { detail: { cases: merged } }));
+      if (typeof StateStore?.notify === 'function') StateStore.notify();
+    });
+  };
+  setTimeout(triggerCasesLoad, 1600);
+  setTimeout(triggerCasesLoad, 4200);
 }
