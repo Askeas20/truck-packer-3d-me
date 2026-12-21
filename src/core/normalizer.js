@@ -1,10 +1,10 @@
 /**
- * @file normalizer.js
- * @description Normalization helpers to keep stored data and preferences safe and compatible.
- * @module core/normalizer
- * @created Unknown
- * @updated 01/22/2026
- * @author Truck Packer 3D Team
+- @file normalizer.js
+- @description Normalization helpers to keep stored data and preferences safe and compatible.
+- @module core/normalizer
+- @created Unknown
+- @updated 12/21/2026
+- @author Truck Packer 3D Team
  */
 
 // ============================================================================
@@ -40,11 +40,11 @@ const EDITOR_VIEW_PRECISION = 1000;
 export const INTERNAL_TRUCK_KEYS = Object.freeze(['__packId']);
 
 /**
- * Remove only the known internal markers from a truck. Every other truck field
- * is kept; the same object is returned when there is nothing to remove.
- * @template T
- * @param {T} truck
- * @returns {T}
+- Remove only the known internal markers from a truck. Every other truck field
+- is kept; the same object is returned when there is nothing to remove.
+- @template T
+- @param {T} truck
+- @returns {T}
  */
 export function stripInternalTruckFields(truck) {
   if (!truck || typeof truck !== 'object' || Array.isArray(truck)) return truck;
@@ -124,11 +124,11 @@ function safeId(value) {
 }
 
 /**
- * Compatibility-only cleanup for retired quantity and validation-certification fields.
- * Legacy files remain importable, but the obsolete field is never interpreted,
- * converted into physical instances, or allowed back across a save/export boundary.
- * @param {Record<string, any>} pack
- * @returns {Record<string, any>}
+- Compatibility-only cleanup for retired quantity and validation-certification fields.
+- Legacy files remain importable, but the obsolete field is never interpreted,
+- converted into physical instances, or allowed back across a save/export boundary.
+- @param {Record<string, any>} pack
+- @returns {Record<string, any>}
  */
 export function sanitizeLegacyPackQuantityFields(pack) {
   const source = pack && typeof pack === 'object' && !Array.isArray(pack) ? pack : {};
@@ -140,8 +140,8 @@ export function sanitizeLegacyPackQuantityFields(pack) {
 }
 
 /**
- * @param {unknown} packLibrary
- * @returns {{ packLibrary: any[], changed: boolean }}
+- @param {unknown} packLibrary
+- @returns {{ packLibrary: any[], changed: boolean }}
  */
 export function sanitizeLegacyPackQuantityLibrary(packLibrary) {
   let changed = false;
@@ -201,13 +201,6 @@ export function normalizePreferences(prefs) {
   if (hasLegacyTrailerMode && !hasShapeMode) {
     next.gridCardBadges.packs.showShapeMode = inPacks.showTrailerMode !== false;
   }
-  // Cases Qty replaces the separate "Cases Count" and "Packed" Card Display
-  // options. Compatibility rule: if the user has not yet saved an explicit
-  // showCasesQty preference, derive its initial value from BOTH legacy flags
-  // so a user who had hidden either the old count or the old packed value
-  // does not suddenly see the consolidated Cases Qty reappear. Once
-  // showCasesQty is saved, it is the sole source of truth and legacy keys are
-  // no longer consulted.
   const hasNewCasesQty = Object.prototype.hasOwnProperty.call(inPacks, 'showCasesQty');
   if (!hasNewCasesQty) {
     const legacyCasesCount = inPacks.showCasesCount !== false;
@@ -236,11 +229,14 @@ export function normalizePreferences(prefs) {
   next.gridCardBadges.cases.showHandling = next.gridCardBadges.cases.showHandling !== false;
   next.gridCardBadges.cases.showNotes = next.gridCardBadges.cases.showNotes !== false;
   next.gridCardBadges.cases.showEditedTime = next.gridCardBadges.cases.showEditedTime !== false;
-  // Workspace-wide physical Quantity chip/column (derived, never persisted itself).
   next.gridCardBadges.cases.showQuantity = next.gridCardBadges.cases.showQuantity !== false;
-  next.units = next.units && typeof next.units === 'object' ? next.units : base.units;
-  next.units.length = CoreUtils.lengthUnits.includes(next.units.length) ? next.units.length : base.units.length;
-  next.units.weight = CoreUtils.weightUnits.includes(next.units.weight) ? next.units.weight : base.units.weight;
+
+  // Podrazumevano metrički sistem (cm / kg)
+  const defaultUnits = { length: 'cm', weight: 'kg' };
+  next.units = next.units && typeof next.units === 'object' ? { ...next.units } : { ...defaultUnits };
+  next.units.length = CoreUtils.lengthUnits.includes(next.units.length) ? next.units.length : defaultUnits.length;
+  next.units.weight = CoreUtils.weightUnits.includes(next.units.weight) ? next.units.weight : defaultUnits.weight;
+
   next.theme = next.theme === 'dark' ? 'dark' : 'light';
   const quality = safeString(next.renderQuality, base.renderQuality).toLowerCase();
   next.renderQuality = ['low', 'medium', 'high', 'auto'].includes(quality) ? quality : base.renderQuality;
@@ -313,8 +309,6 @@ export function normalizeCase(c, now = Date.now()) {
   const createdAt = finiteNumber(c && c.createdAt, now);
   const updatedAt = finiteNumber(c && c.updatedAt, now);
   const dims = c && c.dimensions && typeof c.dimensions === 'object' ? c.dimensions : {};
-  // Apply the data-sanity dimension cap so absurd values can never yield an
-  // infinite volume.
   const length = Math.min(DIMENSION_MAX_INCHES, positiveNumber(dims.length, 48));
   const width = Math.min(DIMENSION_MAX_INCHES, positiveNumber(dims.width, 24));
   const height = Math.min(DIMENSION_MAX_INCHES, positiveNumber(dims.height, 24));
@@ -322,7 +316,6 @@ export function normalizeCase(c, now = Date.now()) {
   const hazmatClass = hazmatRaw ? hazmatRaw : null;
   const category = safeString(c && c.category, 'default').toLowerCase();
   const color = safeString(c && c.color, '');
-  // Typed canonical handling-rule fields from the single shared representation.
   const cargo = canonicalCargoForStorage(c);
   const normalizedCase = {
     id: safeId(c && c.id),
@@ -355,9 +348,6 @@ export function normalizeCase(c, now = Date.now()) {
     createdAt,
     updatedAt,
   };
-  // Preserve approved safe unknown metadata (incl. the pack-import idempotence
-  // fingerprint importSourceKey) so extensions survive App Backup and Workspace
-  // normalization. Prototype keys, functions and non-finite values are dropped.
   return { ...pickSafeExtensions(c, CANONICAL_CASE_KEYS), ...normalizedCase };
 }
 
@@ -390,16 +380,12 @@ export function normalizeInstance(inst, caseMap) {
     placement === 'packed' && inst && inst.packedProfile === 'max-capacity'
       ? 'max-capacity'
       : null;
-  // Exact AutoPack intent is preserved independently of the actual pose. Never
-  // fabricate a missing target or quantize malformed planning data into one.
   const target = inst && inst.lockedRotation;
   const lockedRotation = orientationLocked
     ? (Array.isArray(target) ? [...target] : target && typeof target === 'object' ? { ...target } : (target ?? null))
     : null;
   const actualDims = getActualPoseDimensions(caseData, { transform: { rotation: rot } });
   const isIdentityRotation = rot.x === 0 && rot.y === 0 && rot.z === 0;
-  // The cache follows actual Case geometry only. Missing definitions retain a
-  // valid saved cache for diagnosis; targets and solver provenance never drive it.
   const orientedDims = caseData
     ? (actualDims.valid && !isIdentityRotation ? actualDims.value : null)
     : normalizeOrientedDims(inst && inst.orientedDims);
@@ -451,7 +437,6 @@ export function normalizeFolder(folder, now) {
   };
 }
 
-// A repeated Folder id keeps its first holder; every later holder gets a new id.
 function dedupeFolderIds(folders) {
   const seenFolderIds = new Set();
   folders.forEach(folder => {
@@ -469,14 +454,12 @@ function isRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-// A Folder id the app can act on: a string with no surrounding blanks (the shape every id the app mints has).
 function folderRecordId(folder) {
   return isRecord(folder) && typeof folder.id === 'string' && folder.id !== '' && folder.id === folder.id.trim()
     ? folder.id
     : '';
 }
 
-// The first field-level problem the strict Workspace Backup validator would reject, or ''.
 function folderFieldProblem(folder) {
   if (typeof folder.name !== 'string' || !folder.name.trim()) return 'invalid-name';
   if (folder.scope != null && folder.scope !== 'pack') return 'invalid-scope';
@@ -486,18 +469,6 @@ function folderFieldProblem(folder) {
   return '';
 }
 
-/**
- * Read-only check of the Folder graph exactly as a workspace holds it. It applies the rules the strict Workspace
- * Backup validator enforces (unique non-blank ids, flat Folders, every Load Plan folderId resolves) but reports
- * instead of throwing, and it never changes, drops or repairs anything.
- *  - `folders`: the records the Folder UI may show and act on (same objects, unique valid ids).
- *  - `issues`: damaged records `{ index, kind, id? }`. A record with a field problem stays usable; a non-object,
- *    an invalid id or a repeated id does not, because acting on it could hit the wrong record.
- *  - `unresolved`: Load Plans whose folderId matches no usable Folder, `{ packId, folderId, reason }`
- *    with reason `missing | ambiguous | invalid`.
- * @param {unknown} folderLibrary
- * @param {unknown} packLibrary
- */
 export function inspectFolderGraph(folderLibrary, packLibrary) {
   const records = Array.isArray(folderLibrary) ? folderLibrary : [];
   const packs = Array.isArray(packLibrary) ? packLibrary : [];
@@ -553,20 +524,10 @@ export function inspectFolderGraph(folderLibrary, packLibrary) {
   };
 }
 
-/**
- * The explicit repair for a damaged Folder graph, built from the same rules Workspace Backup restore applies
- * (normalizeFolder, a repeated id keeps its first holder, a Load Plan that points nowhere becomes Unfiled).
- * Records that are not objects hold no data and are left out; every other record survives. A repeated id cannot
- * say which of its Folders a Load Plan belonged to, so every Load Plan that points at one is moved to Unfiled
- * rather than given to whichever Folder comes first (the result never depends on record order). Load Plans are
- * returned unchanged (same objects) unless their folderId had to be cleared, and `lastEdited` is never touched.
- * Callers must have preserved the original graph first; this function itself never writes anywhere.
- */
 export function repairFolderGraph(folderLibrary, packLibrary, now = Date.now()) {
   const records = Array.isArray(folderLibrary) ? folderLibrary : [];
   const packs = Array.isArray(packLibrary) ? packLibrary : [];
   const normalized = records.filter(isRecord).map(record => normalizeFolder(record, now));
-  // Counted before dedupeFolderIds re-ids anything: an id more than one record holds is ambiguous.
   const claimedIds = new Set();
   const ambiguousIds = new Set();
   normalized.forEach(folder => (claimedIds.has(folder.id) ? ambiguousIds : claimedIds).add(folder.id));
@@ -591,9 +552,6 @@ export function normalizePack(p, caseMap = new Map(), now = Date.now()) {
   const rawCases = Array.isArray(p && p.cases) ? p.cases : [];
   const normalizedCases = rawCases.map(raw => normalizeInstance(raw, caseMap));
   const survives = normalizedCases.map(normalized => Boolean(normalized.caseId));
-  // One identity policy for cargo instance IDs (core/measurements.js canonicalizeInstanceIds). It judges
-  // ambiguity on EVERY source instance, including the ones the filter below discards, so removing a
-  // conflicting instance can never make an ambiguous measurement reference resolve on the survivor.
   const identity = canonicalizeInstanceIds(rawCases.map(raw => raw && raw.id), uuid, survives);
   const instances = normalizedCases
     .map((normalized, index) => ({ ...normalized, id: identity.ids[index] }))
@@ -648,12 +606,7 @@ export function normalizePack(p, caseMap = new Map(), now = Date.now()) {
     thumbnailViewSignature: typeof p?.thumbnailViewSignature === 'string' && p.thumbnailViewSignature
       ? p.thumbnailViewSignature : null,
     editorView: normalizeEditorView(p?.editorView),
-    // Explicit field: this function is a whitelist, so a missing entry would silently drop the
-    // collection on restore/import. Older plans become []; unreadable records are wrapped
-    // verbatim (never dropped) so the original data survives and is surfaced for recovery.
     measurements: carryMeasurementsThroughIdentity(p?.measurements, identity),
-    // Same rule for Annotations: an explicit field (the function is a whitelist), older plans become [],
-    // unreadable records are kept verbatim, and anchors follow the one cargo identity decision above.
     annotations: carryAnnotationsThroughIdentity(p?.annotations, identity),
   };
 }
