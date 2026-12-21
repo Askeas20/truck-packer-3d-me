@@ -190,6 +190,10 @@ export function init() {
       const restored = pbUserToSession(saved.token, saved.user);
       updateAuthState({ status: 'signed_in', session: restored, user: restored?.user || null });
       emitAuthEvent('SIGNED_IN', restored);
+      // Forsiraj učitavanje workspace-a i ekrana odmah posle F5
+      setTimeout(() => {
+        getAccountBundleSingleFlight({ force: true }).catch(() => {});
+      }, 100);
     } else {
       updateAuthState({ status: 'signed_out', session: null, user: null });
       emitAuthEvent('INITIAL_SESSION', null);
