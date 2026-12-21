@@ -1,14 +1,46 @@
 /**
  * @file app-shell.js
- * @description App shell: sidebar, top bar, screen show/hide, and screen-transition side effects.
+ * @description App shell: sidebar, top bar, screen show/hide, SR/EN language toggle, and screen-transition side effects.
  * @module ui/app-shell
- * @created 07/23/2026
- * @author Truck Packer 3D Team
  */
 
-// App shell (extracted from src/app.js; behavior preserved).
-// Side-effect-free factory: collaborators are injected; DOM references are
-// captured when the factory runs, at the same point the inline IIFE ran.
+const LANG_KEY = 'tp3d_lang';
+
+function getCurrentLang() {
+  try {
+    const saved = localStorage.getItem(LANG_KEY);
+    if (saved === 'sr' || saved === 'en') return saved;
+  } catch {}
+  return (import.meta.env?.VITE_DEFAULT_LANG || 'sr').toLowerCase() === 'en' ? 'en' : 'sr';
+}
+
+function setCurrentLang(lang) {
+  const next = lang === 'en' ? 'en' : 'sr';
+  try {
+    localStorage.setItem(LANG_KEY, next);
+  } catch {}
+  window.dispatchEvent(new CustomEvent('tp3d:lang-change', { detail: { lang: next } }));
+  return next;
+}
+
+const I18N_TITLES = {
+  sr: {
+    packs: { title: 'Planovi utovara', subtitle: 'Biblioteka planova utovara' },
+    cases: { title: 'Kutije / Oprema', subtitle: 'Upravljanje inventarom' },
+    editor: { title: 'Editor', subtitle: '3D radni prostor' },
+    'import-export': { title: 'Uvoz / Izvoz', subtitle: 'Prenos podataka' },
+    updates: { title: 'Novosti', subtitle: 'Verifikovane izmene' },
+    roadmap: { title: 'Plan razvoja', subtitle: 'Objavljeni planovi' },
+  },
+  en: {
+    packs: { title: 'Load Plans', subtitle: 'Load plan library' },
+    cases: { title: 'Cases', subtitle: 'Inventory management' },
+    editor: { title: 'Editor', subtitle: '3D workspace' },
+    'import-export': { title: 'Import / Export', subtitle: 'Transfer workspace data' },
+    updates: { title: 'Release Notes', subtitle: 'Verified product changes' },
+    roadmap: { title: 'Roadmap', subtitle: 'Published product plans' },
+  },
+};
 
 export function createAppShell({
   StateStore,
@@ -27,20 +59,48 @@ export function createAppShell({
     const navButtons = Array.from(document.querySelectorAll('[data-nav]'));
     const toastContainer = document.getElementById('toast-container');
 
+    let lang = getCurrentLang();
+    let langBtn = null;
+
+    function mountLangToggle() {
+      if (document.getElementById('tp3d-lang-toggle')) {
+        langBtn = document.getElementById('tp3d-lang-toggle');
+        return;
+      }
+      const header =
+        topbarTitle?.closest('.topbar, header, .app-header') ||
+        topbarTitle?.parentElement?.parentElement;
+      if (!header) return;
+
+      langBtn = document.createElement('button');
+      langBtn.id = 'tp3d-lang-toggle';
+      langBtn.type = 'button';
+      langBtn.className = 'btn btn-sm';
+      langBtn.style.marginLeft = 'auto';
+      langBtn.style.flexShrink = '0';
+      langBtn.setAttribute('aria-label', 'Promeni jezik / Switch language');
+      updateLangBtnLabel();
+
+      langBtn.addEventListener('click', () => {
+        lang = setCurrentLang(lang === 'sr' ? 'en' : 'sr');
+        updateLangBtnLabel();
+        renderShell();
+      });
+
+      header.appendChild(langBtn);
+    }
+
+    function updateLangBtnLabel() {
+      if (!langBtn) return;
+      langBtn.textContent = lang === 'sr' ? '🇷🇸 SR' : '🇬🇧 EN';
+      langBtn.title = lang === 'sr' ? 'Prebaci na engleski (EN)' : 'Switch to Serbian (SR)';
+    }
+
     function syncSidebarState() {
       const mobile = window.matchMedia('(max-width: 899px)').matches;
       const open = mobile ? sidebar.classList.contains('open') : !appRoot.classList.contains('sidebar-collapsed');
       btnSidebar.setAttribute('aria-expanded', String(open));
     }
-
-    const screenTitles = {
-      packs: { title: 'Load Plans', subtitle: 'Load plan library' },
-      cases: { title: 'Cases', subtitle: 'Inventory management' },
-      editor: { title: 'Editor', subtitle: '3D workspace' },
-      'import-export': { title: 'Import / Export', subtitle: 'Transfer workspace data' },
-      updates: { title: 'Release Notes', subtitle: 'Verified product changes' },
-      roadmap: { title: 'Roadmap', subtitle: 'Published product plans' },
-    };
 
     function toggleSidebar() {
       const isMobile = window.matchMedia('(max-width: 899px)').matches;
@@ -60,7 +120,6 @@ export function createAppShell({
 
     function initShell() {
       btnSidebar.addEventListener('click', toggleSidebar);
-      // The sidebar closes only on an Escape nothing earlier consumed.
       window.addEventListener('keydown', event => {
         if (event.key !== 'Escape' || event.defaultPrevented || !sidebar.classList.contains('open') ||
             document.body.classList.contains('tp3d-shared-modal-lock')) return;
@@ -89,6 +148,16 @@ export function createAppShell({
       });
       window.addEventListener('tp3d-modal-ownership-change', () =>
         placeToastContainer(StateStore.get('currentScreen')));
+      window.addEventListener('tp3d:lang-change', event => {
+        const next = event?.detail?.lang;
+        if (next === 'sr' || next === 'en') {
+          lang = next;
+          updateLangBtnLabel();
+          renderShell();
+        }
+      });
+
+      mountLangToggle();
       syncSidebarState();
     }
 
@@ -96,7 +165,6 @@ export function createAppShell({
       if (!fromRoute) Router?.setScreen(screenKey);
       const previousScreen = StateStore.get('currentScreen');
       if (fromRoute && previousScreen === screenKey) return;
-      // Optional synchronous observer: a failed preview must never veto navigation.
       try {
         if (beforeNavigate && previousScreen !== screenKey) beforeNavigate(previousScreen, screenKey);
       } catch (err) {
@@ -106,11 +174,6 @@ export function createAppShell({
       if (previousScreen !== 'editor' && screenKey === 'editor') StateStore.resetHistory();
     }
 
-    // Toasts default to a fixed bottom-right dock. In the Editor, that spot
-    // sits on top of Inspector content, so on desktop (not the fixed mobile
-    // overlay layout) dock toasts inside the canvas instead, safely below the
-    // floating toolbar. Reparenting (not just CSS) keeps this to the Editor
-    // only, since #toast-container is shared by every screen.
     function placeToastContainer(screen) {
       if (!toastContainer) return;
       const canvasWrap = document.querySelector('.canvas-wrap');
@@ -123,6 +186,8 @@ export function createAppShell({
 
     function renderShell() {
       const screen = StateStore.get('currentScreen');
+      const titles = I18N_TITLES[lang] || I18N_TITLES.sr;
+
       navButtons.forEach(btn => {
         const active = btn.getAttribute('data-nav') === screen;
         btn.classList.toggle('active', active);
@@ -156,7 +221,6 @@ export function createAppShell({
       const isMobile = window.matchMedia('(max-width: 899px)').matches;
 
       if (screen === 'editor') {
-        // Collapse sidebar to maximize editor viewport (desktop only)
         if (isMobile) {
           appRoot.classList.remove('sidebar-collapsed');
           sidebar.classList.remove('open');
@@ -165,22 +229,22 @@ export function createAppShell({
           sidebar.classList.remove('open');
         }
         syncSidebarState();
-        // Ensure editor panels visible to avoid empty canvas gap
         const editorLeft = document.getElementById('editor-left');
         const editorRight = document.getElementById('editor-right');
         editorLeft && editorLeft.classList.remove('hidden');
         editorRight && editorRight.classList.remove('hidden');
         const pack = PackLibrary.getById(StateStore.get('currentPackId'));
-        topbarTitle.textContent = pack ? pack.title || 'Editor' : 'Editor';
-        topbarSubtitle.textContent = pack ? `Edited ${Utils.formatRelativeTime(pack.lastEdited)}` : '3D workspace';
+        topbarTitle.textContent = pack ? pack.title || titles.editor.title : titles.editor.title;
+        topbarSubtitle.textContent = pack
+          ? `${lang === 'sr' ? 'Izmenjeno' : 'Edited'} ${Utils.formatRelativeTime(pack.lastEdited)}`
+          : titles.editor.subtitle;
         return;
       }
 
-      // Restore sidebar when leaving editor (desktop)
       if (!isMobile) appRoot.classList.remove('sidebar-collapsed');
       syncSidebarState();
 
-      const meta = screenTitles[screen] || { title: 'Truck Packer 3D', subtitle: '' };
+      const meta = titles[screen] || { title: 'Truck Packer 3D', subtitle: '' };
       topbarTitle.textContent = meta.title;
       topbarSubtitle.textContent = meta.subtitle;
     }
