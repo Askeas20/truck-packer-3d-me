@@ -1,8 +1,8 @@
 /**
  * @file supabase-client.js
  * @description PocketBase-backed drop-in replacement for SupabaseClient.
- * Keeps the exact same public API and window.SupabaseClient hooks so the rest
- * of Truck Packer 3D works without touching auth-service.js or organization-service.js.
+ * Keeps the exact same public API and window.SupabaseClient hooks.
+ * Members and invites are stored directly inside workspaces.data (Option 1).
  * @module core/supabase-client
  * @updated 12/21/2026
  */
@@ -25,6 +25,7 @@ let _authEpoch = 0;
 let _tabId = null;
 let _authIntent = { type: null, ts: 0 };
 let _accountCache = { key: null, ts: 0, data: null };
+let _activeOrgId = null;
 const _authState = { status: 'loading', session: null, user: null, updatedAt: 0 };
 const _authListeners = new Set();
 
@@ -101,6 +102,44 @@ function getAuthKey(session) {
   return `${session.user.id}:${suffix}`;
 }
 
+function getStoredActiveOrgId() {
+  try {
+    return localStorage.getItem('tp3d:active-org-id') || _activeOrgId || null;
+  } catch {
+    return _activeOrgId || null;
+  }
+}
+
+function setStoredActiveOrgId(orgId) {
+  _activeOrgId = orgId ? String(orgId) : null;
+  try {
+    if (_activeOrgId) localStorage.setItem('tp3d:active-org-id', _activeOrgId);
+    else localStorage.removeItem('tp3d:active-org-id');
+  } catch { /* ignore */ }
+}
+
+function parseWorkspaceData(rec) {
+  const raw = rec?.data;
+  if (!raw) return { members: [], invites: [] };
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return {
+        ...parsed,
+        members: Array.isArray(parsed.members) ? parsed.members : [],
+        invites: Array.isArray(parsed.invites) ? parsed.invites : [],
+      };
+    } catch {
+      return { members: [], invites: [] };
+    }
+  }
+  return {
+    ...raw,
+    members: Array.isArray(raw.members) ? raw.members : [],
+    invites: Array.isArray(raw.invites) ? raw.invites : [],
+  };
+}
+
 function mapWorkspaceToOrg(rec, fallbackOwnerId = '') {
   const ownerId = rec.owner_id || fallbackOwnerId || getCurrentUserId() || '';
   return {
@@ -115,6 +154,7 @@ function mapWorkspaceToOrg(rec, fallbackOwnerId = '') {
     archived_at: null,
     role: 'owner',
     joined_at: rec.created || new Date().toISOString(),
+    data: parseWorkspaceData(rec),
   };
 }
 
@@ -132,6 +172,31 @@ function buildDefaultProfile(user) {
     created_at: user.created_at || new Date().toISOString(),
     _isDefault: false,
   };
+}
+
+async function fetchRawWorkspaces() {
+  const res = await pbWorkspaces.list();
+  return Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
+}
+
+async function fetchRawWorkspaceById(orgId) {
+  const items = await fetchRawWorkspaces();
+  const targetId = String(orgId || getStoredActiveOrgId() || '');
+  return items.find(r => String(r.id) === targetId) || items[0] || null;
+}
+
+function userCanAccessWorkspace(rec, user) {
+  if (!user) return true;
+  if (!rec.owner_id || String(rec.owner_id) === String(user.id)) return true;
+  const wsData = parseWorkspaceData(rec);
+  const email = String(user.email || '').trim().toLowerCase();
+  const inMembers = wsData.members.some(
+    m => String(m.user_id || '') === String(user.id) || (email && String(m.email || '').trim().toLowerCase() === email)
+  );
+  const inInvites = wsData.invites.some(
+    i => email && String(i.email || '').trim().toLowerCase() === email
+  );
+  return inMembers || inInvites;
 }
 
 // ============================================================================
@@ -161,6 +226,7 @@ export function debugAuthSnapshot() {
     status: _authState.status,
     userId: getCurrentUserId(),
     authKey: getCurrentAuthKey(),
+    activeOrgId: getStoredActiveOrgId(),
     provider: 'pocketbase',
   };
 }
@@ -290,6 +356,7 @@ export async function signUp(email, password) {
 
 export async function signOut() {
   saveAuth(null);
+  setStoredActiveOrgId(null);
   updateAuthState({ status: 'signed_out', session: null, user: null });
   invalidateAccountCache();
   emitAuthEvent('SIGNED_OUT', null);
@@ -331,9 +398,12 @@ export async function updateProfile(updates = {}) {
 
 export async function getUserOrganizationsAuthoritative() {
   try {
-    const res = await pbWorkspaces.list();
-    const items = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
-    const orgs = items.map(rec => mapWorkspaceToOrg(rec));
+    const items = await fetchRawWorkspaces();
+    const visible = items.filter(rec => userCanAccessWorkspace(rec, _authState.user));
+    const orgs = visible.map(rec => mapWorkspaceToOrg(rec));
+    if (orgs.length > 0 && !orgs.some(o => o.id === getStoredActiveOrgId())) {
+      setStoredActiveOrgId(orgs[0].id);
+    }
     return { orgs, authoritative: true };
   } catch (err) {
     console.warn('[PB Workspaces] list failed', err);
@@ -349,13 +419,13 @@ export async function getUserOrganizations() {
 export async function getUserArchivedOrganizations() { return []; }
 
 export async function getMyMembership() {
-  const orgs = await getUserOrganizations();
-  if (!orgs.length) return null;
+  const org = await getCurrentOrganization();
+  if (!org) return null;
   return {
-    id: `pb-mem-${orgs[0].id}`,
-    organization_id: orgs[0].id,
+    id: `pb-mem-${org.id}`,
+    organization_id: org.id,
     role: 'owner',
-    joined_at: orgs[0].created_at,
+    joined_at: org.created_at,
     invited_by: null,
   };
 }
@@ -386,8 +456,11 @@ export async function getAccountBundleSingleFlight({ force = false } = {}) {
   }
 
   const { orgs } = await getUserOrganizationsAuthoritative();
-  const activeOrg = orgs[0] || null;
+  const storedId = getStoredActiveOrgId();
+  const activeOrg = orgs.find(o => o.id === storedId) || orgs[0] || null;
   const activeOrgId = activeOrg ? activeOrg.id : null;
+  if (activeOrgId) setStoredActiveOrgId(activeOrgId);
+
   const bundle = {
     key: authKey,
     canceled: false,
@@ -414,33 +487,132 @@ export async function getAccountBundleSingleFlight({ force = false } = {}) {
 
 export async function getOrganization(orgId) {
   const orgs = await getUserOrganizations();
-  return orgs.find(o => o.id === String(orgId)) || null;
+  return orgs.find(o => o.id === String(orgId)) || orgs[0] || null;
 }
 
 export async function getCurrentOrganization() {
   const orgs = await getUserOrganizations();
-  return orgs[0] || null;
+  const storedId = getStoredActiveOrgId();
+  const found = orgs.find(o => o.id === storedId) || orgs[0] || null;
+  if (found) setStoredActiveOrgId(found.id);
+  return found;
 }
 
 export async function getMyOrgRole() { return 'owner'; }
 
+// ============================================================================
+// SECTION: MEMBERS & INVITES (Option 1: stored in workspaces.data)
+// ============================================================================
+
 export async function getOrganizationMembers(orgId) {
+  const rec = await fetchRawWorkspaceById(orgId);
+  const resolvedOrgId = rec ? String(rec.id) : String(orgId || getStoredActiveOrgId() || 'local');
+  const wsData = parseWorkspaceData(rec);
   const user = _authState.user;
-  if (!user) return [];
-  return [{
-    id: `pb-mem-${orgId}`,
-    organization_id: String(orgId),
+
+  const ownerEntry = user ? [{
+    id: `pb-owner-${resolvedOrgId}`,
+    organization_id: resolvedOrgId,
     user_id: user.id,
     role: 'owner',
-    joined_at: user.created_at,
+    joined_at: rec?.created || user.created_at,
     profile: buildDefaultProfile(user),
-  }];
+  }] : [];
+
+  const addedMembers = wsData.members
+    .filter(m => !user || (m.email?.toLowerCase() !== user.email?.toLowerCase() && m.user_id !== user.id))
+    .map(m => ({
+      id: m.id || `pb-mem-${m.email}`,
+      organization_id: resolvedOrgId,
+      user_id: m.user_id || m.id || m.email,
+      role: m.role || 'member',
+      joined_at: m.joined_at || new Date().toISOString(),
+      profile: {
+        id: m.user_id || m.id || m.email,
+        email: m.email || '',
+        display_name: m.name || (m.email ? m.email.split('@')[0] : 'Member'),
+        full_name: m.name || (m.email ? m.email.split('@')[0] : 'Member'),
+        avatar_url: '',
+      },
+    }));
+
+  return [...ownerEntry, ...addedMembers];
 }
 
-export async function getOrganizationInvites() { return []; }
-export async function updateOrganizationMemberRole() { return null; }
-export async function removeOrganizationMember() { return true; }
-export async function revokeOrganizationInvite() { return true; }
+export async function getOrganizationInvites(orgId) {
+  const rec = await fetchRawWorkspaceById(orgId);
+  if (!rec) return [];
+  const wsData = parseWorkspaceData(rec);
+  return wsData.invites.map(inv => ({
+    id: inv.id,
+    organization_id: String(rec.id),
+    email: inv.email,
+    role: inv.role || 'member',
+    status: inv.status || 'pending',
+    created_at: inv.created_at || new Date().toISOString(),
+  }));
+}
+
+export async function inviteOrganizationMember(orgId, email, role = 'member') {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Unesi ispravan email.');
+  }
+  const rec = await fetchRawWorkspaceById(orgId);
+  if (!rec) throw new Error('Workspace nije pronađen.');
+
+  const wsData = parseWorkspaceData(rec);
+  const exists = wsData.members.some(m => String(m.email || '').toLowerCase() === cleanEmail);
+  if (!exists) {
+    wsData.members.push({
+      id: `pb-mem-${Date.now()}`,
+      user_id: '',
+      email: cleanEmail,
+      name: cleanEmail.split('@')[0],
+      role: role || 'member',
+      joined_at: new Date().toISOString(),
+    });
+  }
+
+  await pbWorkspaces.update(String(rec.id), { data: wsData });
+  invalidateAccountCache();
+  return { ok: true, email: cleanEmail, role };
+}
+
+export async function updateOrganizationMemberRole(orgId, memberId, newRole) {
+  const rec = await fetchRawWorkspaceById(orgId);
+  if (!rec) return null;
+  const wsData = parseWorkspaceData(rec);
+  const target = wsData.members.find(m => m.id === memberId || m.user_id === memberId || m.email === memberId);
+  if (!target) return null;
+  target.role = newRole || 'member';
+  await pbWorkspaces.update(String(rec.id), { data: wsData });
+  invalidateAccountCache();
+  return target;
+}
+
+export async function removeOrganizationMember(orgId, memberId) {
+  const rec = await fetchRawWorkspaceById(orgId);
+  if (!rec) return false;
+  const wsData = parseWorkspaceData(rec);
+  wsData.members = wsData.members.filter(
+    m => m.id !== memberId && m.user_id !== memberId && m.email !== memberId
+  );
+  await pbWorkspaces.update(String(rec.id), { data: wsData });
+  invalidateAccountCache();
+  return true;
+}
+
+export async function revokeOrganizationInvite(orgId, inviteId) {
+  const rec = await fetchRawWorkspaceById(orgId);
+  if (!rec) return false;
+  const wsData = parseWorkspaceData(rec);
+  wsData.invites = wsData.invites.filter(i => i.id !== inviteId);
+  await pbWorkspaces.update(String(rec.id), { data: wsData });
+  invalidateAccountCache();
+  return true;
+}
+
 export async function archiveOrganization() { return true; }
 
 export async function updateOrganization(orgId, updates = {}) {
@@ -461,10 +633,12 @@ export async function createOrganization({ name }) {
     name: normalizedName,
     slug,
     owner_id: ownerId,
-    data: { createdBy: ownerId },
+    data: { createdBy: ownerId, members: [], invites: [] },
   });
 
   const org = mapWorkspaceToOrg(rec, ownerId);
+  setStoredActiveOrgId(org.id);
+
   const membership = {
     id: `pb-mem-${org.id}`,
     organization_id: org.id,
@@ -532,6 +706,7 @@ try {
     getMyOrgRole,
     getOrganizationMembers,
     getOrganizationInvites,
+    inviteOrganizationMember,
     updateOrganizationMemberRole,
     removeOrganizationMember,
     revokeOrganizationInvite,
