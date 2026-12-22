@@ -3,7 +3,7 @@
  * @description UI-free service module for case library operations and state updates (with PocketBase sync).
  * @module services/case-library
  * @created Unknown
- * @updated 12/21/2026
+ * @updated 12/22/2026
  * @author Truck Packer 3D Team
  */
 
@@ -37,18 +37,31 @@ const _pbIdByCaseId = new Map();
 
 function syncCaseToPocketBase(caseObj, action = 'upsert') {
   try {
-    if (!caseObj || !caseObj.id) return;
+    if (!caseObj || !caseObj.id) {
+      console.warn('[PB Cases] skip sync: missing caseObj or id', caseObj);
+      return;
+    }
+
+    console.log(`[PB Cases] sync start (${action}):`, caseObj.id, caseObj.name);
+
     if (action === 'delete') {
       const pbId = _pbIdByCaseId.get(caseObj.id);
       if (pbId) {
-        pbCases.remove(pbId).catch(err => console.warn('[PB Cases] delete failed', err));
+        pbCases
+          .remove(pbId)
+          .then(() => console.log('[PB Cases] deleted ok:', pbId))
+          .catch(err => console.error('[PB Cases] delete failed:', err));
         _pbIdByCaseId.delete(caseObj.id);
       }
       return;
     }
 
+    const activeWorkspaceId =
+      (typeof localStorage !== 'undefined' && localStorage.getItem('tp3d:active-org-id')) ||
+      caseObj.id;
+
     const payload = {
-      workspace: caseObj.id,
+      workspace: activeWorkspaceId,
       name: caseObj.name || 'Case',
       category: caseObj.category || 'default',
       color: caseObj.color || '#9ca3af',
@@ -59,19 +72,23 @@ function syncCaseToPocketBase(caseObj, action = 'upsert') {
 
     const existingPbId = _pbIdByCaseId.get(caseObj.id);
     if (existingPbId) {
+      console.log('[PB Cases] updating record:', existingPbId, payload);
       pbCases
         .update(existingPbId, payload)
-        .catch(err => console.warn('[PB Cases] update failed', err));
+        .then(rec => console.log('[PB Cases] update ok:', rec?.id || existingPbId))
+        .catch(err => console.error('[PB Cases] update failed:', err));
     } else {
+      console.log('[PB Cases] creating record:', payload);
       pbCases
         .create(payload)
         .then(rec => {
+          console.log('[PB Cases] create ok:', rec);
           if (rec && rec.id) _pbIdByCaseId.set(caseObj.id, rec.id);
         })
-        .catch(err => console.warn('[PB Cases] create failed', err));
+        .catch(err => console.error('[PB Cases] create failed:', err));
     }
   } catch (err) {
-    console.warn('[PB Cases] sync error', err);
+    console.error('[PB Cases] sync error:', err);
   }
 }
 
@@ -107,7 +124,7 @@ export async function loadCasesFromPocketBase() {
     StateStore.set({ caseLibrary: merged }, { skipHistory: true });
     return merged;
   } catch (err) {
-    console.warn('[PB Cases] load failed', err);
+    console.error('[PB Cases] load failed:', err);
     return [];
   }
 }
